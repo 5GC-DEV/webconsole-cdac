@@ -16,67 +16,60 @@ import (
 	"fmt"
 	"os"
 
-	utilLogger "github.com/omec-project/util/logger"
+	openapiLogger "github.com/5GC-DEV/openapi-cdac/v2/logger"
+	utilLogger "github.com/5GC-DEV/util-cdac/logger"
 	"github.com/omec-project/webconsole/backend/logger"
 	"github.com/urfave/cli/v3"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v4"
 )
 
 var WebUIConfig *Config
+
+// MaxUpfRuleShapeLimit is the most upf-rule-shape-limit may be: a UPF holds at most 256 masks
+// (pdr_lookup_max_masks), and a shape takes two. A UPF that looks rules up by UE address (upf 1359)
+// takes no mask for the rules written here, so there the bound is only a guard against a typo.
+const MaxUpfRuleShapeLimit = 128
 
 func init() {
 	WebUIConfig = &Config{Configuration: &Configuration{CfgPort: 5000}}
 }
 
-func GetConfig() *Config {
-	return WebUIConfig
-}
-
 // TODO: Support configuration update from REST api
 func InitConfigFactory(f string) error {
-	if content, err := os.ReadFile(f); err != nil {
+	content, err := os.ReadFile(f)
+	if err != nil {
 		return fmt.Errorf("[Configuration] %+v", err)
-	} else {
-		if yamlErr := yaml.Unmarshal(content, WebUIConfig); yamlErr != nil {
-			return fmt.Errorf("[Configuration] %+v", yamlErr)
+	}
+	if err = yaml.Unmarshal(content, WebUIConfig); err != nil {
+		return fmt.Errorf("[Configuration] %+v", err)
+	}
+	if WebUIConfig.Configuration.WebuiTLS != nil {
+		if WebUIConfig.Configuration.WebuiTLS.Key == "" ||
+			WebUIConfig.Configuration.WebuiTLS.PEM == "" {
+			return fmt.Errorf("[WebUI Configuration] TLS Key and PEM must be set")
 		}
-		if WebUIConfig.Configuration.WebuiTLS != nil {
-			if WebUIConfig.Configuration.WebuiTLS.Key == "" ||
-				WebUIConfig.Configuration.WebuiTLS.PEM == "" {
-				return fmt.Errorf("[WebUI Configuration] TLS Key and PEM must be set")
-			}
+	}
+	if WebUIConfig.Configuration.NfConfigTLS != nil {
+		if WebUIConfig.Configuration.NfConfigTLS.Key == "" ||
+			WebUIConfig.Configuration.NfConfigTLS.PEM == "" {
+			return fmt.Errorf("[NFConfig Configuration] TLS Key and PEM must be set")
 		}
-		if WebUIConfig.Configuration.NfConfigTLS != nil {
-			if WebUIConfig.Configuration.NfConfigTLS.Key == "" ||
-				WebUIConfig.Configuration.NfConfigTLS.PEM == "" {
-				return fmt.Errorf("[NFConfig Configuration] TLS Key and PEM must be set")
-			}
-		}
-		if WebUIConfig.Configuration.Mongodb.AuthUrl == "" {
-			authUrl := WebUIConfig.Configuration.Mongodb.Url
-			WebUIConfig.Configuration.Mongodb.AuthUrl = authUrl
-		}
-		if WebUIConfig.Configuration.Mongodb.AuthKeysDbName == "" {
-			WebUIConfig.Configuration.Mongodb.AuthKeysDbName = "authentication"
-		}
+	}
+	if limit := WebUIConfig.Configuration.UpfRuleShapeLimit; limit < 0 || limit > MaxUpfRuleShapeLimit {
+		return fmt.Errorf("[Configuration] upf-rule-shape-limit must be 0 (the default) to %d, got %d", MaxUpfRuleShapeLimit, limit)
+	}
+	if WebUIConfig.Configuration.Mongodb.AuthUrl == "" {
+		authUrl := WebUIConfig.Configuration.Mongodb.Url
+		WebUIConfig.Configuration.Mongodb.AuthUrl = authUrl
+	}
+	if WebUIConfig.Configuration.Mongodb.AuthKeysDbName == "" {
+		WebUIConfig.Configuration.Mongodb.AuthKeysDbName = "authentication"
+	}
 
-		if WebUIConfig.Configuration.EnableAuthentication {
-			if WebUIConfig.Configuration.Mongodb.WebuiDBName == "" ||
-				WebUIConfig.Configuration.Mongodb.WebuiDBUrl == "" {
-				return fmt.Errorf("[Configuration] if EnableAuthentication is set, WebuiDB must be set")
-			}
-		}
-		// we dont want Mode5G coming from the helm chart, since
-		// there is chance of misconfiguration
-		if os.Getenv("CONFIGPOD_DEPLOYMENT") == "4G" {
-			logger.ConfigLog.Infoln("configPod running in 4G deployment")
-			WebUIConfig.Configuration.Mode5G = false
-		} else {
-			// default mode
-			logger.ConfigLog.Infoln("configPod running in 5G deployment")
-			WebUIConfig.Configuration.Mode5G = true
+	if WebUIConfig.Configuration.EnableAuthentication {
+		if WebUIConfig.Configuration.Mongodb.WebuiDBName == "" ||
+			WebUIConfig.Configuration.Mongodb.WebuiDBUrl == "" {
+			return fmt.Errorf("[Configuration] if EnableAuthentication is set, WebuiDB must be set")
 		}
 	}
 
@@ -84,38 +77,15 @@ func InitConfigFactory(f string) error {
 }
 
 func SetLogLevelsFromConfig(cfg *Config) {
-	if cfg.Logger == nil {
+	cfgLogger := cfg.Logger
+	if cfgLogger == nil {
 		logger.InitLog.Warnln("webconsole config without log level setting")
 		return
 	}
-	if cfg.Logger.WEBUI != nil {
-		if cfg.Logger.WEBUI.DebugLevel != "" {
-			if level, err := zapcore.ParseLevel(cfg.Logger.WEBUI.DebugLevel); err != nil {
-				logger.InitLog.Warnf("WebUI Log level [%s] is invalid, set to [info] level", cfg.Logger.WEBUI.DebugLevel)
-				logger.SetLogLevel(zap.InfoLevel)
-			} else {
-				logger.InitLog.Infof("WebUI Log level is set to [%s] level", level)
-				logger.SetLogLevel(level)
-			}
-		} else {
-			logger.InitLog.Warnln("WebUI Log level not set. Default set to [info] level")
-			logger.SetLogLevel(zap.InfoLevel)
-		}
-	}
 
-	if cfg.Logger.MongoDBLibrary != nil {
-		if cfg.Logger.MongoDBLibrary.DebugLevel != "" {
-			if level, err := zapcore.ParseLevel(cfg.Logger.MongoDBLibrary.DebugLevel); err != nil {
-				utilLogger.AppLog.Warnf("MongoDBLibrary Log level [%s] is invalid, set to [info] level", cfg.Logger.MongoDBLibrary.DebugLevel)
-				utilLogger.SetLogLevel(zap.InfoLevel)
-			} else {
-				utilLogger.SetLogLevel(level)
-			}
-		} else {
-			utilLogger.AppLog.Warnln("MongoDBLibrary Log level not set. Default set to [info] level")
-			utilLogger.SetLogLevel(zap.InfoLevel)
-		}
-	}
+	utilLogger.ApplyLogSetting("WEBUI", cfgLogger.WEBUI, logger.InitLog, logger.SetLogLevel)
+	utilLogger.ApplyLogSetting("OpenApi", cfgLogger.OpenApi, openapiLogger.OpenapiLog, openapiLogger.SetLogLevel)
+	utilLogger.ApplyLogSetting("Util", cfgLogger.Util, utilLogger.UtilLog, utilLogger.SetLogLevel)
 }
 
 func GetCliFlags() []cli.Flag {

@@ -1,42 +1,48 @@
 # SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
-# SPDX-FileCopyrightText: 2024 Intel Corporation
+# SPDX-FileCopyrightText: 2024-present Intel Corporation
 #
 # SPDX-License-Identifier: Apache-2.0
 #
 
-FROM golang:1.24.4-bookworm AS builder
-
-RUN apt-get update && \
-    apt-get -y install --no-install-recommends \
-    apt-transport-https \
-    ca-certificates \
-    gcc \
-    cmake \
-    autoconf \
-    libtool \
-    pkg-config \
-    libmnl-dev \
-    libyaml-dev \
-    unzip && \
-    apt-get clean
+FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS builder
 
 WORKDIR $GOPATH/src/webconsole
 COPY . .
+ARG MAKEFLAGS
 RUN make all && \
     CGO_ENABLED=0 go build -a -installsuffix nocgo -o webconsole -x server.go
 
-FROM alpine:3.22 AS webui
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS webui
 
-LABEL maintainer="Aether SD-Core <dev@lists.aetherproject.org>" \
-    description="ONF open source 5G Core Network" \
-    version="Stage 3"
+# Build arguments for dynamic labels
+ARG VERSION=dev
+ARG VCS_URL=unknown
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+
+LABEL org.opencontainers.image.source="${VCS_URL}" \
+    org.opencontainers.image.version="${VERSION}" \
+    org.opencontainers.image.created="${BUILD_DATE}" \
+    org.opencontainers.image.revision="${VCS_REF}" \
+    org.opencontainers.image.url="${VCS_URL}" \
+    org.opencontainers.image.title="webconsole" \
+    org.opencontainers.image.description="Aether 5G Core WEBCONSOLE Network Function" \
+    org.opencontainers.image.authors="Aether SD-Core <dev@lists.aetherproject.org>" \
+    org.opencontainers.image.vendor="Aether Project" \
+    org.opencontainers.image.licenses="Apache-2.0" \
+    org.opencontainers.image.documentation="https://docs.sd-core.aetherproject.org/"
 
 ARG DEBUG_TOOLS
 
-# Install debug tools ~85MB (if DEBUG_TOOLS is set to true)
+# Install debug tools only when explicitly requested.
 RUN if [ "$DEBUG_TOOLS" = "true" ]; then \
-        apk update && apk add --no-cache -U vim strace net-tools curl netcat-openbsd bind-tools; \
-        fi
+        apk add --no-cache vim nano strace net-tools curl netcat-openbsd bind-tools; \
+    fi
+
+# Run as an unprivileged user
+RUN addgroup -S -g 1000 aether && adduser -S -u 1000 -G aether aether
 
 # Copy executable
-COPY --from=builder /go/src/webconsole/webconsole /usr/local/bin/.
+COPY --chmod=755 --from=builder /go/src/webconsole/webconsole /usr/local/bin/.
+
+USER 1000:1000
