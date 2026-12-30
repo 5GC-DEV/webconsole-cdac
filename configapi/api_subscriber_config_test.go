@@ -480,13 +480,14 @@ func TestGetSubscriberByID(t *testing.T) {
 
 func TestSubscriberGetHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	router := gin.Default()
+	router := gin.New()
 	AddApiService(router)
 
 	testCases := []struct {
 		name         string
 		route        string
 		dbAdapter    dbadapter.DBInterface
+		authAdapter  dbadapter.DBInterface
 		expectedCode int
 		expectedBody string
 	}{
@@ -494,6 +495,7 @@ func TestSubscriberGetHandlers(t *testing.T) {
 			name:         "SubscriberEmptyDB",
 			route:        subscriberPath,
 			dbAdapter:    &MockCommonDBClientEmpty{},
+			authAdapter:  &MockMongoClientEmptyDB{},
 			expectedCode: http.StatusOK,
 			expectedBody: "[]",
 		},
@@ -501,33 +503,56 @@ func TestSubscriberGetHandlers(t *testing.T) {
 			name:         "Get subscribers list with one element",
 			route:        subscriberPath,
 			dbAdapter:    &MockMongoClientOneSubscriber{},
+			authAdapter:  &MockMongoClientEmptyDB{},
 			expectedCode: http.StatusOK,
-			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487"}]`,
+			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487","msisdn":"","opc":"","key":"","authenticationMethod":"","sequenceNumber":""}]`,
 		},
 		{
 			name:         "ManySubscribers",
 			route:        subscriberPath,
 			dbAdapter:    &MockMongoClientManySubscribers{},
+			authAdapter:  &MockMongoClientEmptyDB{},
 			expectedCode: http.StatusOK,
-			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487"},{"plmnID":"54321","ueId":"208930100007488"}]`,
+			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487","msisdn":"","opc":"","key":"","authenticationMethod":"","sequenceNumber":""},{"plmnID":"54321","ueId":"208930100007488","msisdn":"","opc":"","key":"","authenticationMethod":"","sequenceNumber":""}]`,
+		},
+		{
+			name:         "ManySubscribers with distinct auth data",
+			route:        "/api/subscriber",
+			dbAdapter:    &MockMongoClientManySubscribers{},
+			authAdapter:  &MockMongoClientEmptyDB{},
+			expectedCode: http.StatusOK,
+			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487","msisdn":"","opc":"","key":"","authenticationMethod":"5G_AKA","sequenceNumber":"000000000001"},{"plmnID":"54321","ueId":"208930100007488","msisdn":"","opc":"","key":"","authenticationMethod":"EAP_AKA_PRIME","sequenceNumber":"000000000002"}]`,
+		},
+
+		{
+			name:         "ManySubscribers with distinct auth data",
+			route:        "/api/subscriber",
+			dbAdapter:    &MockMongoClientManySubscribers{},
+			authAdapter:  &MockMongoClientEmptyDB{},
+			expectedCode: http.StatusOK,
+			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487","msisdn":"","opc":"","key":"","authenticationMethod":"5G_AKA","sequenceNumber":"000000000001"},{"plmnID":"54321","ueId":"208930100007488","msisdn":"","opc":"","key":"","authenticationMethod":"EAP_AKA_PRIME","sequenceNumber":"000000000002"}]`,
 		},
 		{
 			name:         "SubscriberDBError",
 			route:        subscriberPath,
 			dbAdapter:    &MockMongoClientDBError{},
+			authAdapter:  &MockMongoClientEmptyDB{},
 			expectedCode: http.StatusInternalServerError,
 			expectedBody: `{"error":"failed to retrieve subscribers list"}`,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			origDBClient := dbadapter.CommonDBClient
+			origCommon := dbadapter.CommonDBClient
+			origAuth := dbadapter.AuthDBClient
 			dbadapter.CommonDBClient = tc.dbAdapter
-			defer func() { dbadapter.CommonDBClient = origDBClient }()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.route, nil)
-			if err != nil {
-				t.Fatalf("failed to create request: %v", err)
-			}
+			dbadapter.AuthDBClient = tc.authAdapter
+			t.Cleanup(func() {
+				dbadapter.CommonDBClient = origCommon
+				dbadapter.AuthDBClient = origAuth
+			})
+
+			req := httptest.NewRequest(http.MethodGet, tc.route, nil)
 			w := httptest.NewRecorder()
 
 			router.ServeHTTP(w, req)
@@ -690,6 +715,7 @@ func TestSubscriberPost(t *testing.T) {
 				"opc":             "8e27b6af0e692e750f32667a3b14605d",
 				"key":             "8baf473f2f8fd09487cccbd7097c6862",
 				sequenceNumberKey: testSequenceNumber,
+				"msisdn":          "msisdn-9000000001",
 			}
 			jsonData, err := json.Marshal(inputData)
 			if err != nil {

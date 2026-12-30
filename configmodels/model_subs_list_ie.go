@@ -8,9 +8,9 @@ package configmodels
 type SubsListIE struct {
 	PlmnID               string `json:"plmnID"`
 	UeId                 string `json:"ueId"`
-	Msisdn               string `json:"msisdn,omitempty"`
-	Opc                  string `json:"opc,omitempty"`
-	Key                  string `json:"key,omitempty"`
-	AuthenticationMethod string `json:"authenticationMethod,omitempty"`
-	SequenceNumber       string `json:"sequenceNumber,omitempty"`
+	Msisdn               string `json:"msisdn"`
+	Opc                  string `json:"opc"`
+	Key                  string `json:"key"`
+	AuthenticationMethod string `json:"authenticationMethod"`
+	SequenceNumber       string `json:"sequenceNumber"`
 }

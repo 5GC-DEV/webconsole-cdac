@@ -256,13 +256,48 @@ func GetSubscribers(c *gin.Context) {
 		return
 	}
 	for _, amData := range amDataList {
-		ueId := amData["ueId"].(string)
-		tmp := configmodels.SubsListIE{
-			UeId: ueId,
+		ueId, ok := amData[ueIdKey].(string)
+		if !ok || ueId == "" {
+			logger.DbLog.Warnf("skipping subscriber list record with invalid ueId: %v", amData[ueIdKey])
+			continue
 		}
+		tmp := configmodels.SubsListIE{UeId: ueId}
 
 		if servingPlmnId, plmnIdExists := amData[servingPlmnIdKey]; plmnIdExists {
-			tmp.PlmnID = servingPlmnId.(string)
+			tmp.PlmnID, _ = servingPlmnId.(string)
+		}
+
+		// GPSIs hold the subscriber's MSISDN in the standard "msisdn-<number>" form.
+		var amSub models.AccessAndMobilitySubscriptionData
+		if err := json.Unmarshal(configmodels.MapToByte(amData), &amSub); err != nil {
+			logger.DbLog.Errorf("failed to decode am data for subscriber %s: %+v", ueId, err)
+		} else {
+			for _, gpsi := range amSub.GetGpsis() {
+				if strings.HasPrefix(gpsi, "msisdn-") {
+					tmp.Msisdn = gpsi
+					break
+				}
+			}
+		}
+
+		// Authentication data is stored in the separate authentication DB. Keep the
+		// subscriber row usable if that DB is temporarily unavailable.
+		if dbadapter.AuthDBClient != nil {
+			authData, authErr := dbadapter.AuthDBClient.RestfulAPIGetOne(authSubsDataColl, bson.M{ueIdKey: ueId})
+			if authErr != nil {
+				logger.DbLog.Errorf("failed to retrieve auth data for subscriber %s: %+v", ueId, authErr)
+			} else if authData != nil {
+				var authSub models.AuthenticationSubscription
+				if err := json.Unmarshal(configmodels.MapToByte(authData), &authSub); err != nil {
+					logger.DbLog.Errorf("failed to decode auth data for subscriber %s: %+v", ueId, err)
+				} else {
+					tmp.Opc = authSub.GetEncOpcKey()
+					tmp.Key = authSub.GetEncPermanentKey()
+					tmp.AuthenticationMethod = string(authSub.GetAuthenticationMethod())
+					sequenceNumber := authSub.GetSequenceNumber()
+					tmp.SequenceNumber = sequenceNumber.GetSqn()
+				}
+			}
 		}
 
 		subsList = append(subsList, tmp)
@@ -523,6 +558,13 @@ func PostSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
+	if subsOverrideData.MSISDN != "" {
+		if err := handleSubscriberPostmsisdn(ueId, subsOverrideData.MSISDN); err != nil {
+			logger.DbLog.Errorf("failed to update MSISDN for subscriber %s: %+v request ID: %s", ueId, err, requestID)
+			c.JSON(http.StatusInternalServerError, gin.H{errorKey: fmt.Sprintf("Failed to update subscriber %s MSISDN", ueId), requestIDKey: requestID})
+			return
+		}
+	}
 	logger.WebUILog.Infof("Subscriber %s created successfully", ueId)
 
 	c.JSON(http.StatusCreated, gin.H{})
@@ -595,8 +637,90 @@ func PutSubscriberByID(c *gin.Context) {
 		})
 		return
 	}
+	if subsOverrideData.MSISDN != "" {
+		if err := handleSubscriberPostmsisdn(ueId, subsOverrideData.MSISDN); err != nil {
+			logger.DbLog.Errorf("failed to update MSISDN for subscriber %s: %+v request ID: %s", ueId, err, requestID)
+			c.JSON(http.StatusInternalServerError, gin.H{errorKey: fmt.Sprintf("Failed to update subscriber %s MSISDN", ueId), requestIDKey: requestID})
+			return
+		}
+	}
 	logger.WebUILog.Infof("Subscriber %s updated successfully", ueId)
 	c.JSON(http.StatusNoContent, gin.H{})
+}
+
+// handleSubscriberPostmsisdn synchronizes a subscriber MSISDN with AM data and
+// its device-group slot. The write lock keeps slice/device-group provisioning
+// from racing this update, matching the config-channel handler's behavior.
+func handleSubscriberPostmsisdn(ueId, msisdn string) error {
+	if msisdn == "" {
+		return nil
+	}
+	rwLock.Lock()
+	defer rwLock.Unlock()
+
+	// Device groups store MSISDNs parallel to their IMSI list. Update the
+	// matching slot as well so a later device-group or slice sync keeps the edit.
+	bareImsi := strings.TrimPrefix(ueId, "imsi-")
+	devGroup, err := dbadapter.CommonDBClient.RestfulAPIGetOne(devGroupDataColl, bson.M{"imsis": bareImsi})
+	if err != nil {
+		return fmt.Errorf("failed to find device group for IMSI %s: %w", bareImsi, err)
+	}
+	if devGroup != nil {
+		var group configmodels.DeviceGroups
+		if err := json.Unmarshal(configmodels.MapToByte(devGroup), &group); err != nil {
+			return fmt.Errorf("failed to decode device group for IMSI %s: %w", bareImsi, err)
+		}
+		for index, imsi := range group.Imsis {
+			if imsi != bareImsi {
+				continue
+			}
+			if len(group.Msisdns) <= index {
+				group.Msisdns = append(group.Msisdns, make([]string, index-len(group.Msisdns)+1)...)
+			}
+			group.Msisdns[index] = msisdn
+			if _, err := dbadapter.CommonDBClient.RestfulAPIPutOne(
+				devGroupDataColl,
+				bson.M{"group-name": group.DeviceGroupName},
+				map[string]any{"msisdns": group.Msisdns},
+			); err != nil {
+				return fmt.Errorf("failed to update device group MSISDN for IMSI %s: %w", bareImsi, err)
+			}
+			break
+		}
+	}
+
+	amData, err := dbadapter.CommonDBClient.RestfulAPIGetOne(amDataColl, bson.M{ueIdKey: ueId})
+	if err != nil {
+		return fmt.Errorf("failed to retrieve AM data for IMSI %s: %w", ueId, err)
+	}
+	if amData == nil {
+		return fmt.Errorf("AM data for IMSI %s does not exist", ueId)
+	}
+	var amSub models.AccessAndMobilitySubscriptionData
+	if err := json.Unmarshal(configmodels.MapToByte(amData), &amSub); err != nil {
+		return fmt.Errorf("failed to decode AM data for IMSI %s: %w", ueId, err)
+	}
+	gpsis := amSub.GetGpsis()
+	msisdnUpdated := false
+	for index, gpsi := range gpsis {
+		if strings.HasPrefix(gpsi, "msisdn-") {
+			gpsis[index] = msisdn
+			msisdnUpdated = true
+			break
+		}
+	}
+	if !msisdnUpdated {
+		gpsis = append(gpsis, msisdn)
+	}
+	_, err = dbadapter.CommonDBClient.RestfulAPIPutOne(
+		amDataColl,
+		bson.M{ueIdKey: ueId},
+		map[string]any{"gpsis": gpsis},
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update AM data MSISDN for IMSI %s: %w", ueId, err)
+	}
+	return nil
 }
 
 // Patch subscriber by IMSI(ueId) and PlmnID(servingPlmnId)

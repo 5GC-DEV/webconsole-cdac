@@ -1541,6 +1541,21 @@ const docTemplate = `{
                 },
                 "ueId": {
                     "type": "string"
+                },
+                "msisdn": {
+                    "type": "string"
+                },
+                "opc": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "authenticationMethod": {
+                    "type": "string"
+                },
+                "sequenceNumber": {
+                    "type": "string"
                 }
             }
         },
