@@ -6,6 +6,7 @@ package configapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -24,6 +25,7 @@ import (
 	"github.com/omec-project/webconsole/configmodels"
 	"github.com/omec-project/webconsole/dbadapter"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 var execCommand = exec.Command
@@ -817,22 +819,26 @@ func updateSmPolicyData(snssai *models.Snssai, dnnMap map[string][]configmodels.
 	logger.DbLog.Debugf("succeeded to update SM Policy Data for IMSI %s", imsi)
 	return nil
 }
-
-func updateAmProvisionedData(gpsi string, snssai *models.Snssai, aggregatedQoS configmodels.DeviceGroupsIpDomainExpandedUeDnnQos, mcc, mnc, imsi string) error {
-	var gpsiSlice []string // Initialize a slice to hold the GPSI.
-	if gpsi != "" {        // Only add if gpsi is not empty
-		gpsiSlice = []string{gpsi}
+func containsSnssai(list []models.Snssai, target models.Snssai) bool {
+	for _, v := range list {
+		if v.Sst == target.Sst && v.GetSd() == target.GetSd() {
+			return true
+		}
 	}
-	var nssai models.Nssai
-	nssai.SetDefaultSingleNssais([]models.Snssai{*snssai})
-	nssai.SetSingleNssais([]models.Snssai{*snssai})
-	amData := new(models.AccessAndMobilitySubscriptionData)
-	amData.SetGpsis(gpsiSlice)
-	amData.SetNssai(nssai)
-	amData.SetSubscribedUeAmbr(*models.NewAmbr(ConvertToString(uint64(aggregatedQoS.DnnMbrUplink)), ConvertToString(uint64(aggregatedQoS.DnnMbrDownlink))))
-	amDataBsonA := configmodels.ToBsonM(amData)
-	amDataBsonA[ueIdKey] = "imsi-" + imsi
-	amDataBsonA[servingPlmnIdKey] = mcc + mnc
+	return false
+}
+
+func updateAmProvisionedData(
+	gpsi string,
+	snssai *models.Snssai,
+	aggregatedQoS configmodels.DeviceGroupsIpDomainExpandedUeDnnQos,
+	mcc, mnc, imsi string,
+) error {
+
+	if snssai == nil {
+		return fmt.Errorf("S-NSSAI cannot be nil for IMSI %s", imsi)
+	}
+
 	filter := bson.M{
 		ueIdKey: "imsi-" + imsi,
 		"$or": []bson.M{
@@ -840,13 +846,164 @@ func updateAmProvisionedData(gpsi string, snssai *models.Snssai, aggregatedQoS c
 			{servingPlmnIdKey: bson.M{"$exists": false}},
 		},
 	}
-	_, err := dbadapter.CommonDBClient.RestfulAPIPost(amDataColl, filter, amDataBsonA)
-	if err != nil {
-		logger.DbLog.Errorf("failed to update AM provisioned Data for IMSI %s: %+v", imsi, err)
+
+	existingRecord, err := dbadapter.CommonDBClient.RestfulAPIGetOne(amDataColl, filter)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		logger.DbLog.Errorf(
+			"failed to fetch existing AM provisioned data for IMSI %s: %+v",
+			imsi, err,
+		)
 		return err
 	}
-	logger.DbLog.Debugf("succeeded to update AM provisioned Data for IMSI %s", imsi)
+
+	var amData models.AccessAndMobilitySubscriptionData
+
+	if existingRecord == nil {
+		// Create new AM subscription data.
+		nssai := models.Nssai{}
+		nssai.SetDefaultSingleNssais([]models.Snssai{*snssai})
+		nssai.SetSingleNssais([]models.Snssai{*snssai})
+
+		amData.SetNssai(nssai)
+
+	} else {
+		// Preserve existing subscriber configuration.
+		raw := configmodels.MapToByte(existingRecord)
+		if raw == nil {
+			return fmt.Errorf(
+				"failed to marshal existing AM provisioned data for IMSI %s",
+				imsi,
+			)
+		}
+
+		if err := json.Unmarshal(raw, &amData); err != nil {
+			logger.DbLog.Errorf(
+				"failed to unmarshal existing AM provisioned data for IMSI %s: %+v",
+				imsi, err,
+			)
+			return err
+		}
+
+		nssai := amData.GetNssai()
+		nextSlice := *snssai
+
+		// Add S-NSSAI only if it does not already exist.
+		if !containsSnssai(nssai.SingleNssais, nextSlice) {
+			nssai.SingleNssais = append(nssai.SingleNssais, nextSlice)
+		}
+
+		if !containsSnssai(nssai.DefaultSingleNssais, nextSlice) {
+			nssai.DefaultSingleNssais = append(nssai.DefaultSingleNssais, nextSlice)
+		}
+
+		amData.SetNssai(nssai)
+	}
+
+	// ------------------------------------------------
+	// Prevent duplicate S-NSSAI entries.
+	// ------------------------------------------------
+	nssai := amData.GetNssai()
+
+	nssai.SingleNssais = uniqueSnssaiList(nssai.SingleNssais)
+	nssai.DefaultSingleNssais = uniqueSnssaiList(nssai.DefaultSingleNssais)
+
+	amData.SetNssai(nssai)
+
+	// ------------------------------------------------
+	// Prevent duplicate GPSI/MSISDN entries.
+	// Preserve existing GPSIs when gpsi is empty.
+	// ------------------------------------------------
+	gpsis := amData.GetGpsis()
+
+	if gpsi != "" {
+		gpsis = append(gpsis, gpsi)
+	}
+
+	amData.SetGpsis(uniqueStringList(gpsis))
+
+	// ------------------------------------------------
+	// Update AMBR.
+	// This also ensures QoS changes are reflected
+	// when the UE is updated in a device group.
+	// ------------------------------------------------
+	amData.SetSubscribedUeAmbr(
+		*models.NewAmbr(
+			ConvertToString(uint64(aggregatedQoS.DnnMbrUplink)),
+			ConvertToString(uint64(aggregatedQoS.DnnMbrDownlink)),
+		),
+	)
+
+	// ------------------------------------------------
+	// Prepare AM subscription data for database update.
+	// ------------------------------------------------
+	amDataBson := configmodels.ToBsonM(amData)
+
+	amDataBson[ueIdKey] = "imsi-" + imsi
+	amDataBson[servingPlmnIdKey] = mcc + mnc
+
+	_, err = dbadapter.CommonDBClient.RestfulAPIPost(
+		amDataColl,
+		filter,
+		amDataBson,
+	)
+
+	if err != nil {
+		logger.DbLog.Errorf(
+			"failed to update AM provisioned data for IMSI %s: %+v",
+			imsi, err,
+		)
+		return err
+	}
+
+	logger.DbLog.Debugf(
+		"succeeded to update AM provisioned data for IMSI %s",
+		imsi,
+	)
+
 	return nil
+}
+
+// Normalize S-NSSAI for duplicate comparison.
+func normalizeSnssai(s models.Snssai) models.Snssai {
+	if s.Sd == nil {
+		sd := "000000"
+		s.Sd = &sd
+	}
+	return s
+}
+
+// Remove duplicate S-NSSAI entries.
+func uniqueSnssaiList(list []models.Snssai) []models.Snssai {
+	seen := make(map[string]bool)
+	result := make([]models.Snssai, 0, len(list))
+
+	for _, s := range list {
+		key := fmt.Sprintf("%d-%s", s.Sst, s.GetSd())
+
+		if !seen[key] {
+			seen[key] = true
+			result = append(result, s)
+		}
+	}
+
+	return result
+}
+
+// Remove duplicate GPSI/MSISDN values.
+func uniqueStringList(list []string) []string {
+	seen := make(map[string]bool)
+	result := make([]string, 0, len(list))
+
+	for _, value := range list {
+		if value == "" || seen[value] {
+			continue
+		}
+
+		seen[value] = true
+		result = append(result, value)
+	}
+
+	return result
 }
 
 func updateSmProvisionedData(snssai *models.Snssai, dnnMap map[string][]configmodels.DeviceGroupsIpDomainExpandedUeDnnQos, mcc, mnc, imsi string) error {
@@ -921,40 +1078,73 @@ func buildSmProvisionedDataDocument(snssai *models.Snssai, dnnMap map[string][]c
 }
 
 func updateSmfSelectionProvisionedData(snssai *models.Snssai, mcc, mnc string, dnnMap map[string][]configmodels.DeviceGroupsIpDomainExpandedUeDnnQos, imsi string) error {
-	smfSelData := models.SmfSelectionSubscriptionData{
-		SubscribedSnssaiInfos: &map[string]models.SnssaiInfo{},
-	}
-
-	snssaiInfo := models.SnssaiInfo{
-		DnnInfos: []models.DnnInfo{},
-	}
-	// Collect DNN keys
-	dnns := make([]string, 0, len(dnnMap))
-	for dnn := range dnnMap {
-		dnns = append(dnns, dnn)
-	}
-
-	// Sort for deterministic ordering
-	sort.Strings(dnns)
-
-	// Append in sorted order
-	for _, dnn := range dnns {
-		snssaiInfo.DnnInfos = append(snssaiInfo.DnnInfos, models.DnnInfo{
-			Dnn: models.AccessAndMobilitySubscriptionDataSubscribedDnnListInner{
-				String: new(dnn),
-			},
-		})
-	}
-	(*smfSelData.SubscribedSnssaiInfos)[SnssaiModelsToHex(*snssai)] = snssaiInfo
-	smfSelecDataBsonA := configmodels.ToBsonM(smfSelData)
-	smfSelecDataBsonA[ueIdKey] = "imsi-" + imsi
-	smfSelecDataBsonA[servingPlmnIdKey] = mcc + mnc
-
 	// Define the filter for the database operation
 	filter := bson.M{
 		ueIdKey:          "imsi-" + imsi,
 		servingPlmnIdKey: mcc + mnc,
 	}
+
+	existingRecord, err := dbadapter.CommonDBClient.RestfulAPIGetOne(smfSelDataColl, filter)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		logger.DbLog.Errorf("failed to fetch existing SMF selection data for IMSI %s: %+v", imsi, err)
+		return err
+	}
+
+	buildDnnInfos := func() models.SnssaiInfo {
+		snssaiInfo := models.SnssaiInfo{
+			DnnInfos: []models.DnnInfo{},
+		}
+		// Collect DNN keys
+		dnns := make([]string, 0, len(dnnMap))
+		for dnn := range dnnMap {
+			dnns = append(dnns, dnn)
+		}
+
+		// Sort for deterministic ordering
+		sort.Strings(dnns)
+
+		// Append in sorted order
+		for _, dnn := range dnns {
+			snssaiInfo.DnnInfos = append(snssaiInfo.DnnInfos, models.DnnInfo{
+				Dnn: models.AccessAndMobilitySubscriptionDataSubscribedDnnListInner{
+					String: new(dnn),
+				},
+			})
+		}
+		return snssaiInfo
+	}
+
+	snssaiKey := SnssaiModelsToHex(*snssai)
+	var smfSelData models.SmfSelectionSubscriptionData
+	if existingRecord == nil {
+		smfSelData = models.SmfSelectionSubscriptionData{
+			SubscribedSnssaiInfos: &map[string]models.SnssaiInfo{
+				snssaiKey: buildDnnInfos(),
+			},
+		}
+	} else {
+		raw := configmodels.MapToByte(existingRecord)
+		if raw == nil {
+			return fmt.Errorf("failed to marshal existing SMF selection data for IMSI %s", imsi)
+		}
+		if err := json.Unmarshal(raw, &smfSelData); err != nil {
+			logger.DbLog.Errorf("failed to unmarshal existing SMF selection data for IMSI %s: %+v", imsi, err)
+			return err
+		}
+		if smfSelData.SubscribedSnssaiInfos == nil {
+			smfSelData.SubscribedSnssaiInfos = &map[string]models.SnssaiInfo{}
+		}
+		if _, exists := (*smfSelData.SubscribedSnssaiInfos)[snssaiKey]; exists {
+			logger.DbLog.Infof("SNSSAI already exists for UE %s, skipping append.", imsi)
+		} else {
+			logger.DbLog.Infof("Adding new SNSSAI entry for UE %s", imsi)
+			(*smfSelData.SubscribedSnssaiInfos)[snssaiKey] = buildDnnInfos()
+		}
+	}
+
+	smfSelecDataBsonA := configmodels.ToBsonM(smfSelData)
+	smfSelecDataBsonA[ueIdKey] = "imsi-" + imsi
+	smfSelecDataBsonA[servingPlmnIdKey] = mcc + mnc
 
 	// Log the data to be sent to the database
 	logger.DbLog.Infof("Data to be sent to database - smf selection: %+v", smfSelecDataBsonA)

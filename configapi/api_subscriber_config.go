@@ -256,8 +256,9 @@ func GetSubscribers(c *gin.Context) {
 		return
 	}
 	for _, amData := range amDataList {
+		ueId := amData["ueId"].(string)
 		tmp := configmodels.SubsListIE{
-			UeId: amData[ueIdKey].(string),
+			UeId: ueId,
 		}
 
 		if servingPlmnId, plmnIdExists := amData[servingPlmnIdKey]; plmnIdExists {
