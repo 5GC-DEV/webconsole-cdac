@@ -40,7 +40,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9.3.0
         with:
-          version: v2.2.2
+          version: v2.16.0
           args: -v --config ./.golangci.yml --timeout=10m
 
   hadolint:
