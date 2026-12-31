@@ -428,7 +428,9 @@ func TestNFConfig_Start_ServerError(t *testing.T) {
 		t.Error("expected error when starting server on same port, got nil")
 	}
 	cancel1()
-	<-errChan
+	if err := <-errChan; err != nil {
+		t.Errorf("expected first server to shut down cleanly, got error: %v", err)
+	}
 }
 
 func TestNFConfig_Start_ContextCancellation(t *testing.T) {

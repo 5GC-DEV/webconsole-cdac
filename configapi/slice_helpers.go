@@ -819,6 +819,7 @@ func updateSmPolicyData(snssai *models.Snssai, dnnMap map[string][]configmodels.
 	logger.DbLog.Debugf("succeeded to update SM Policy Data for IMSI %s", imsi)
 	return nil
 }
+
 func containsSnssai(list []models.Snssai, target models.Snssai) bool {
 	for _, v := range list {
 		if v.Sst == target.Sst && v.GetSd() == target.GetSd() {
@@ -834,7 +835,6 @@ func updateAmProvisionedData(
 	aggregatedQoS configmodels.DeviceGroupsIpDomainExpandedUeDnnQos,
 	mcc, mnc, imsi string,
 ) error {
-
 	if snssai == nil {
 		return fmt.Errorf("S-NSSAI cannot be nil for IMSI %s", imsi)
 	}
@@ -876,12 +876,12 @@ func updateAmProvisionedData(
 			)
 		}
 
-		if err := json.Unmarshal(raw, &amData); err != nil {
+		if unmarshalErr := json.Unmarshal(raw, &amData); unmarshalErr != nil {
 			logger.DbLog.Errorf(
 				"failed to unmarshal existing AM provisioned data for IMSI %s: %+v",
-				imsi, err,
+				imsi, unmarshalErr,
 			)
-			return err
+			return unmarshalErr
 		}
 
 		nssai := amData.GetNssai()
@@ -946,7 +946,6 @@ func updateAmProvisionedData(
 		filter,
 		amDataBson,
 	)
-
 	if err != nil {
 		logger.DbLog.Errorf(
 			"failed to update AM provisioned data for IMSI %s: %+v",

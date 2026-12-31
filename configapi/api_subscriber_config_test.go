@@ -25,9 +25,13 @@ import (
 )
 
 const (
-	subscriberByImsiPath = "/api/subscriber/imsi-208930100007487"
-	sstKey               = "sst"
-	sampleImsi           = "imsi-2089300007487"
+	subscriberByImsiPath    = "/api/subscriber/imsi-208930100007487"
+	sstKey                  = "sst"
+	sampleImsi              = "imsi-2089300007487"
+	authenticationMethodKey = "authenticationMethod"
+	gpsisKey                = "gpsis"
+	sqnKey                  = "sqn"
+	testSubscriberMsisdn    = "msisdn-9000000001"
 )
 
 type PostDataTracker interface {
@@ -85,13 +89,13 @@ func (m *MockMongoClientAuthByUe) RestfulAPIGetOne(coll string, filter bson.M) (
 	switch filter[ueIdKey] {
 	case "208930100007487":
 		return map[string]any{
-			"authenticationMethod": "5G_AKA",
-			"sequenceNumber":       map[string]any{"sqn": "000000000001"},
+			authenticationMethodKey: "5G_AKA",
+			"sequenceNumber":        map[string]any{sqnKey: "000000000001"},
 		}, nil
 	case "208930100007488":
 		return map[string]any{
-			"authenticationMethod": "EAP_AKA_PRIME",
-			"sequenceNumber":       map[string]any{"sqn": "000000000002"},
+			authenticationMethodKey: "EAP_AKA_PRIME",
+			"sequenceNumber":        map[string]any{sqnKey: "000000000002"},
 		}, nil
 	default:
 		return nil, nil
@@ -340,7 +344,7 @@ func TestGetSubscriberByID(t *testing.T) {
 			expectedHTTPStatus: http.StatusOK,
 			expectedFullResponse: map[string]any{
 				"AccessAndMobilitySubscriptionData": map[string]any{
-					"gpsis": []any{sampleMsisdn},
+					gpsisKey: []any{sampleMsisdn},
 					"nssai": map[string]any{
 						"defaultSingleNssais": []any{
 							map[string]any{"sd": "010203", sstKey: 1},
@@ -359,10 +363,10 @@ func TestGetSubscriberByID(t *testing.T) {
 				},
 				"AuthenticationSubscription": map[string]any{
 					"authenticationManagementField": "8000",
-					"authenticationMethod":          models.AUTHMETHOD__5_G_AKA,
+					authenticationMethodKey:         models.AUTHMETHOD__5_G_AKA,
 					"encOpcKey":                     "981d464c7c52eb6e5036234984ad0bcf",
 					"encPermanentKey":               "5122250214c33e723a5dd523fc145fc0",
-					sequenceNumberKey:               map[string]any{"sqn": testSequenceNumber},
+					sequenceNumberKey:               map[string]any{sqnKey: testSequenceNumber},
 				},
 				"FlowRules": nil,
 				"SessionManagementSubscriptionData": []any{
@@ -724,7 +728,7 @@ func TestSubscriberPost(t *testing.T) {
 				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}},
 			},
 			expectedPutData: []map[string]any{
-				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}, dataKey: map[string]any{"gpsis": []string{"msisdn-9000000001"}}},
+				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}, dataKey: map[string]any{gpsisKey: []string{testSubscriberMsisdn}}},
 			},
 		},
 		{
@@ -745,7 +749,7 @@ func TestSubscriberPost(t *testing.T) {
 				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}},
 			},
 			expectedPutData: []map[string]any{
-				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}, dataKey: map[string]any{"gpsis": []string{"msisdn-9000000001"}}},
+				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}, dataKey: map[string]any{gpsisKey: []string{testSubscriberMsisdn}}},
 			},
 		},
 	}
@@ -761,7 +765,7 @@ func TestSubscriberPost(t *testing.T) {
 				"opc":             "8e27b6af0e692e750f32667a3b14605d",
 				"key":             "8baf473f2f8fd09487cccbd7097c6862",
 				sequenceNumberKey: testSequenceNumber,
-				"msisdn":          "msisdn-9000000001",
+				"msisdn":          testSubscriberMsisdn,
 			}
 			jsonData, err := json.Marshal(inputData)
 			if err != nil {

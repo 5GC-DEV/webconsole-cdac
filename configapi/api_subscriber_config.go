@@ -667,8 +667,8 @@ func handleSubscriberPostmsisdn(ueId, msisdn string) error {
 	}
 	if devGroup != nil {
 		var group configmodels.DeviceGroups
-		if err := json.Unmarshal(configmodels.MapToByte(devGroup), &group); err != nil {
-			return fmt.Errorf("failed to decode device group for IMSI %s: %w", bareImsi, err)
+		if decodeErr := json.Unmarshal(configmodels.MapToByte(devGroup), &group); decodeErr != nil {
+			return fmt.Errorf("failed to decode device group for IMSI %s: %w", bareImsi, decodeErr)
 		}
 		for index, imsi := range group.Imsis {
 			if imsi != bareImsi {
@@ -678,12 +678,12 @@ func handleSubscriberPostmsisdn(ueId, msisdn string) error {
 				group.Msisdns = append(group.Msisdns, make([]string, index-len(group.Msisdns)+1)...)
 			}
 			group.Msisdns[index] = msisdn
-			if _, err := dbadapter.CommonDBClient.RestfulAPIPutOne(
+			if _, updateErr := dbadapter.CommonDBClient.RestfulAPIPutOne(
 				devGroupDataColl,
 				bson.M{"group-name": group.DeviceGroupName},
 				map[string]any{"msisdns": group.Msisdns},
-			); err != nil {
-				return fmt.Errorf("failed to update device group MSISDN for IMSI %s: %w", bareImsi, err)
+			); updateErr != nil {
+				return fmt.Errorf("failed to update device group MSISDN for IMSI %s: %w", bareImsi, updateErr)
 			}
 			break
 		}
@@ -697,8 +697,8 @@ func handleSubscriberPostmsisdn(ueId, msisdn string) error {
 		return fmt.Errorf("AM data for IMSI %s does not exist", ueId)
 	}
 	var amSub models.AccessAndMobilitySubscriptionData
-	if err := json.Unmarshal(configmodels.MapToByte(amData), &amSub); err != nil {
-		return fmt.Errorf("failed to decode AM data for IMSI %s: %w", ueId, err)
+	if decodeErr := json.Unmarshal(configmodels.MapToByte(amData), &amSub); decodeErr != nil {
+		return fmt.Errorf("failed to decode AM data for IMSI %s: %w", ueId, decodeErr)
 	}
 	gpsis := amSub.GetGpsis()
 	msisdnUpdated := false
