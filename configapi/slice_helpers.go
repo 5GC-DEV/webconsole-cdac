@@ -978,6 +978,7 @@ func uniqueSnssaiList(list []models.Snssai) []models.Snssai {
 	result := make([]models.Snssai, 0, len(list))
 
 	for _, s := range list {
+		s = normalizeSnssai(s)
 		key := fmt.Sprintf("%d-%s", s.Sst, s.GetSd())
 
 		if !seen[key] {

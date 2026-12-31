@@ -44,6 +44,10 @@ type MockMongoClientManySubscribers struct {
 	dbadapter.DBInterface
 }
 
+type MockMongoClientAuthByUe struct {
+	dbadapter.DBInterface
+}
+
 func (m *MockMongoClientOneSubscriber) RestfulAPIGetMany(coll string, filter bson.M) ([]map[string]any, error) {
 	var results []map[string]any
 	subscriber := configmodels.ToBsonM(models.AccessAndMobilitySubscriptionData{})
@@ -75,6 +79,23 @@ func (m *MockMongoClientManySubscribers) RestfulAPIGetMany(coll string, filter b
 		results = append(results, subscriber)
 	}
 	return results, nil
+}
+
+func (m *MockMongoClientAuthByUe) RestfulAPIGetOne(coll string, filter bson.M) (map[string]any, error) {
+	switch filter[ueIdKey] {
+	case "208930100007487":
+		return map[string]any{
+			"authenticationMethod": "5G_AKA",
+			"sequenceNumber":       map[string]any{"sqn": "000000000001"},
+		}, nil
+	case "208930100007488":
+		return map[string]any{
+			"authenticationMethod": "EAP_AKA_PRIME",
+			"sequenceNumber":       map[string]any{"sqn": "000000000002"},
+		}, nil
+	default:
+		return nil, nil
+	}
 }
 
 type MockAuthDBClientEmpty struct {
@@ -519,16 +540,7 @@ func TestSubscriberGetHandlers(t *testing.T) {
 			name:         "ManySubscribers with distinct auth data",
 			route:        "/api/subscriber",
 			dbAdapter:    &MockMongoClientManySubscribers{},
-			authAdapter:  &MockMongoClientEmptyDB{},
-			expectedCode: http.StatusOK,
-			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487","msisdn":"","opc":"","key":"","authenticationMethod":"5G_AKA","sequenceNumber":"000000000001"},{"plmnID":"54321","ueId":"208930100007488","msisdn":"","opc":"","key":"","authenticationMethod":"EAP_AKA_PRIME","sequenceNumber":"000000000002"}]`,
-		},
-
-		{
-			name:         "ManySubscribers with distinct auth data",
-			route:        "/api/subscriber",
-			dbAdapter:    &MockMongoClientManySubscribers{},
-			authAdapter:  &MockMongoClientEmptyDB{},
+			authAdapter:  &MockMongoClientAuthByUe{},
 			expectedCode: http.StatusOK,
 			expectedBody: `[{"plmnID":"12345","ueId":"208930100007487","msisdn":"","opc":"","key":"","authenticationMethod":"5G_AKA","sequenceNumber":"000000000001"},{"plmnID":"54321","ueId":"208930100007488","msisdn":"","opc":"","key":"","authenticationMethod":"EAP_AKA_PRIME","sequenceNumber":"000000000002"}]`,
 		},
@@ -611,6 +623,8 @@ type PostSubscriberMockDBClient struct {
 	subscribers      []string
 	receivedGetData  []map[string]any
 	receivedPostData []map[string]any
+	receivedPutData  []map[string]any
+	createdAmData    map[string]any
 	err              error
 }
 
@@ -622,6 +636,12 @@ func (db *PostSubscriberMockDBClient) RestfulAPIGetOne(collName string, filter b
 
 	if db.err != nil {
 		return nil, db.err
+	}
+	if collName == amDataColl && db.createdAmData != nil {
+		return db.createdAmData, nil
+	}
+	if collName != amDataColl {
+		return nil, nil
 	}
 	if len(db.subscribers) == 0 {
 		return nil, nil
@@ -639,6 +659,21 @@ func (db *PostSubscriberMockDBClient) RestfulAPIPost(collName string, filter bso
 		filterKey: filter,
 		dataKey:   postData,
 	})
+	if collName == amDataColl {
+		db.createdAmData = postData
+	}
+	return true, nil
+}
+
+func (db *PostSubscriberMockDBClient) RestfulAPIPutOne(collName string, filter bson.M, putData map[string]any) (bool, error) {
+	db.receivedPutData = append(db.receivedPutData, map[string]any{
+		collKey:   collName,
+		filterKey: filter,
+		dataKey:   putData,
+	})
+	if db.err != nil {
+		return false, db.err
+	}
 	return true, nil
 }
 
@@ -658,6 +693,7 @@ func TestSubscriberPost(t *testing.T) {
 		expectedBody     string
 		expectedGetData  []map[string]any
 		expectedPostData []map[string]any
+		expectedPutData  []map[string]any
 	}{
 		{
 			name: "Existing subscriber is rejected",
@@ -681,9 +717,14 @@ func TestSubscriberPost(t *testing.T) {
 			expectedBody: `{}`,
 			expectedGetData: []map[string]any{
 				{collKey: amDataColl, filterKey: map[string]any{ueIdKey: testSubscriberImsi}},
+				{collKey: devGroupDataColl, filterKey: bson.M{"imsis": "208930100007487"}},
+				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}},
 			},
 			expectedPostData: []map[string]any{
 				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}},
+			},
+			expectedPutData: []map[string]any{
+				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}, dataKey: map[string]any{"gpsis": []string{"msisdn-9000000001"}}},
 			},
 		},
 		{
@@ -697,9 +738,14 @@ func TestSubscriberPost(t *testing.T) {
 			expectedBody: `{}`,
 			expectedGetData: []map[string]any{
 				{collKey: amDataColl, filterKey: map[string]any{ueIdKey: testSubscriberImsi}},
+				{collKey: devGroupDataColl, filterKey: bson.M{"imsis": "208930100007487"}},
+				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}},
 			},
 			expectedPostData: []map[string]any{
 				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}},
+			},
+			expectedPutData: []map[string]any{
+				{collKey: amDataColl, filterKey: bson.M{ueIdKey: testSubscriberImsi}, dataKey: map[string]any{"gpsis": []string{"msisdn-9000000001"}}},
 			},
 		},
 	}
@@ -778,6 +824,9 @@ func TestSubscriberPost(t *testing.T) {
 				if !reflect.DeepEqual(tc.commonDbAdapter.receivedPostData[0][filterKey], expectedFilter) {
 					t.Errorf("expected filter %v, got %v", expectedFilter, tc.commonDbAdapter.receivedPostData[0][filterKey])
 				}
+			}
+			if !reflect.DeepEqual(tc.expectedPutData, tc.commonDbAdapter.receivedPutData) {
+				t.Errorf("expected AM data updates `%+v`, got `%+v`", tc.expectedPutData, tc.commonDbAdapter.receivedPutData)
 			}
 		})
 	}
