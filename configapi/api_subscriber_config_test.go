@@ -568,7 +568,7 @@ func TestSubscriberGetHandlers(t *testing.T) {
 				dbadapter.AuthDBClient = origAuth
 			})
 
-			req := httptest.NewRequest(http.MethodGet, tc.route, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.route, nil)
 			w := httptest.NewRecorder()
 
 			router.ServeHTTP(w, req)

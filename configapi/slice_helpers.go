@@ -865,7 +865,6 @@ func updateAmProvisionedData(
 		nssai.SetSingleNssais([]models.Snssai{*snssai})
 
 		amData.SetNssai(nssai)
-
 	} else {
 		// Preserve existing subscriber configuration.
 		raw := configmodels.MapToByte(existingRecord)
